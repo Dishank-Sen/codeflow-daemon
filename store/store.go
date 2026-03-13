@@ -3,7 +3,7 @@ package store
 import (
 	"encoding/json"
 	"os"
-	"path"
+	"path/filepath"
 	"slices"
 	"sync"
 
@@ -18,20 +18,56 @@ type Store struct{
 }
 
 func NewStore() *Store{
-	return &Store{
+	s := &Store{
 		repositories: []types.LocalRepository{},
 	}
+	s.load()
+	return s
 }
 
-func (s *Store) Upsert(repo types.LocalRepository) error{
+func (s *Store) load(){
 	if err := verifyStore(); err != nil{
+		logger.Error(err.Error())
+		s.repositories = []types.LocalRepository{}
+		return
+	}
+	byteData, err := os.ReadFile(constants.StoreConfig())
+	if err != nil{
+		logger.Error(err.Error())
+		s.repositories = []types.LocalRepository{}
+		return
+	}
+	var repositories []types.LocalRepository
+	if err := json.Unmarshal(byteData, &repositories); err != nil{
+		logger.Error(err.Error())
+		s.repositories = []types.LocalRepository{}
+		return
+	}
+	s.repositories = repositories
+}
+
+func (s *Store) Upsert(repo types.LocalRepository) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if err := verifyStore(); err != nil {
 		return err
 	}
-	s.repositories = append(s.repositories, repo)
-	if err := s.updateData(s.repositories); err != nil{
-		return err
+
+	found := false
+	for i, r := range s.repositories {
+		if r.WorkingDir == repo.WorkingDir {
+			s.repositories[i] = repo
+			found = true
+			break
+		}
 	}
-	return nil
+
+	if !found {
+		s.repositories = append(s.repositories, repo)
+	}
+
+	return s.updateData(s.repositories)
 }
 
 func (s *Store) Remove(repo types.LocalRepository) error{
@@ -48,37 +84,52 @@ func (s *Store) Remove(repo types.LocalRepository) error{
 }
 
 // checks whether store.json exists and make if not
-func verifyStore() error{
-	path := path.Join(constants.WorkingDir, "store", "store.json")
-	_, err := os.Stat(path)
-	if err != nil{
-		// make new store.json
-		logger.Error(err.Error())
-		f, err := os.Create(path)
-		if err != nil{
-			return err
+func verifyStore() error {
+	if _, err := os.Stat(constants.StoreConfig()); err != nil {
+		if os.IsNotExist(err) {
+
+			dir := filepath.Dir(constants.StoreConfig())
+			if err := os.MkdirAll(dir, 0755); err != nil {
+				return err
+			}
+
+			data := []types.LocalRepository{}
+			byteData, err := json.Marshal(data)
+			if err != nil {
+				return err
+			}
+
+			return os.WriteFile(constants.StoreConfig(), byteData, 0644)
 		}
-		defer f.Close()
-		data := []types.Repository{}
-		byteData, err := json.Marshal(data)
-		if err != nil{
-			return err
-		}
-		if _, err = f.Write(byteData); err != nil{
-			return err
-		}
+		return err
 	}
 	return nil
 }
 
+
 func (s *Store) updateData(v []types.LocalRepository) error{
-	path := path.Join(constants.WorkingDir, "store", "store.json")
 	byteData, err := json.Marshal(v)
 	if err != nil{
 		return err
 	}
-	if err := os.WriteFile(path, byteData, 0644); err != nil{
+	if err := os.WriteFile(constants.StoreConfig(), byteData, 0644); err != nil{
 		return err
 	}
 	return nil
 }
+
+// func (s *Store) SetActive(wd string) error{
+// 	exists := false
+// 	for _, repo := range s.repositories{
+// 		if repo.WorkingDir == wd{
+// 			repo.Active = true
+// 			exists = true
+			
+// 			break
+// 		}
+// 	}
+// 	if !exists{
+// 		return fmt.Errorf("no repository exists")
+// 	}
+// 	return nil
+// }

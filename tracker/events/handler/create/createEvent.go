@@ -35,30 +35,43 @@ func NewCreate(ctx context.Context, event fsnotify.Event, watcher interfaces.IWa
 }
 
 func (c *Create) Trigger() error {
-	path := c.event.Name
-	name := filepath.Base(path)
-	info, err := os.Stat(path)
+	wd := c.repo.WorkingDir
+	absPath := c.event.Name
+
+	info, err := os.Stat(absPath)
 	if err != nil {
 		return err
 	}
+
+	// convert to repo-relative path
+	relPath, err := filepath.Rel(wd, absPath)
+	if err != nil {
+		return err
+	}
+
+	// normalize path separator (important for cross-platform)
+	relPath = filepath.ToSlash(relPath)
+
+	name := filepath.Base(relPath)
+
 	if info.IsDir() {
-		logger.Info(fmt.Sprintf("folder created: %s", path))
-		// add folder to watcher
-		if err := c.watcher.AddToWatcher(path, info); err != nil {
+		logger.Info(fmt.Sprintf("folder created: %s", relPath))
+
+		// watcher still needs absolute path
+		if err := c.watcher.AddToWatcher(absPath, info); err != nil {
 			return err
 		}
 	} else {
-		msg := fmt.Sprintf("file created: %s", path)
-		logger.Info(msg)
+		logger.Info(fmt.Sprintf("file created: %s", relPath))
 	}
 
-	var data = types.Create{
-		Path:       path,
-		Name:       name,
-		Action:     "create",
-		IsDir:      info.IsDir(),
-		Size:       info.Size(),
-		CreateTime: time.Now(),
+	data := types.Create{
+		Path:      relPath,
+		Name:      name,
+		Action:    "create",
+		IsDir:     info.IsDir(),
+		Size:      info.Size(),
+		Timestamp: time.Now(),
 	}
 
 	// add file to .codeflow/root-timeline

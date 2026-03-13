@@ -19,18 +19,22 @@ type Server struct{
 	cancel context.CancelFunc
 }
 
-func NewServer(ctx context.Context) *Server{
+func NewServer(ctx context.Context) (*Server, error){
 	ctx, cancel := context.WithCancel(ctx)
 
 	s := arpc.NewServer()
-	r := router.NewRouter(s.Handler)
+	r, err := router.NewRouter(ctx, s.Handler)
+	if err != nil{
+		cancel()
+		return nil, err
+	}
 
 	return &Server{
 		server: s,
 		router: r,
 		ctx: ctx,
 		cancel: cancel,
-	}
+	}, nil
 }
 
 func (s *Server) Listen() error{

@@ -12,7 +12,7 @@ type IEvents interface{
 	Remove(event fsnotify.Event, repo types.LocalRepository) error
 	Rename(event fsnotify.Event, repo types.LocalRepository) error
 	Write(event fsnotify.Event, repo types.LocalRepository) error
-	Flush() error
+	Flush(repo types.LocalRepository) error
 }
 
 type IWatcher interface{

@@ -2,126 +2,57 @@ package remove
 
 import (
 	"context"
-	"encoding/json"
-	roottimeline "exp1/internal/recorder/root-timeline"
-	"exp1/internal/types"
-	"exp1/pkg/interfaces"
-	"exp1/utils/logger"
 	"fmt"
-	"os"
-	"path"
 	"path/filepath"
 	"time"
-
+	"github.com/Dishank-Sen/codeflow-daemon/tracker/interfaces"
+	roottimeline "github.com/Dishank-Sen/codeflow-daemon/tracker/rootTimeline"
+	"github.com/Dishank-Sen/codeflow-daemon/types"
+	"github.com/Dishank-Sen/codeflow-daemon/utils/logger"
 	"github.com/fsnotify/fsnotify"
 )
 
 type Remove struct {
-	Event   fsnotify.Event
-	Watcher interfaces.IWatcher
-	Ctx     context.Context
+	event   fsnotify.Event
+	watcher interfaces.IWatcher
+	ctx     context.Context
+	cancel  context.CancelFunc
+	repo    types.LocalRepository
 }
 
-func NewRemove(ctx context.Context, event fsnotify.Event, watcher interfaces.IWatcher) *Remove {
+func NewRemove(ctx context.Context, event fsnotify.Event, watcher interfaces.IWatcher, repo types.LocalRepository) *Remove {
+	ctx, cancel := context.WithCancel(ctx)
+
 	return &Remove{
-		Event:   event,
-		Watcher: watcher,
-		Ctx:     ctx,
+		event:   event,
+		watcher: watcher,
+		ctx:     ctx,
+		cancel:  cancel,
+		repo:    repo,
 	}
 }
 
 func (r *Remove) Trigger() error {
-	fileTreePath := path.Join(".codeflow", "files", "fileTree.json")
-	removedNode, err := RemoveNodeFromFileTree(fileTreePath, r.Event.Name)
-	if err != nil {
+	wd := r.repo.WorkingDir
+	absPath := r.event.Name
+
+	relPath, err := filepath.Rel(wd, absPath)
+	if err != nil{
 		return err
 	}
 
-	isDir := removedNode.IsDir
-	size := removedNode.Size
-	ctime := removedNode.CreateTime
+	relPath = filepath.ToSlash(relPath)
 
-	path := r.Event.Name
-	name := filepath.Base(path)
-	msg := fmt.Sprintf("file removed: %s", path)
-	logger.Info(msg)
+	name := filepath.Base(relPath)
+	logger.Info(fmt.Sprintf("file removed: %s", relPath))
 
 	var data = types.Remove{
-		Path:       path,
+		Path:       relPath,
 		Name:       name,
 		Action:     "remove",
-		IsDir:      isDir,
-		Size:       size,
-		CreateTime: ctime,
-		RemoveTime: time.Now(),
+		Timestamp: time.Now(),
 	}
 
 	// add file to .codeflow/root-timeline
-	return roottimeline.Save(data)
-}
-
-func removeNodeHelper(parent []*types.Node, target string) ([]*types.Node, *types.Node, bool) {
-	target = filepath.Clean(target)
-
-	for i := range parent {
-		// Match full canonical path
-		if filepath.Clean(parent[i].Path) == target {
-			removed := parent[i]
-
-			// Delete node i
-			parent = append(parent[:i], parent[i+1:]...)
-
-			return parent, removed, true
-		}
-
-		// Recurse into children
-		if len(parent[i].Children) > 0 {
-			var removed *types.Node
-			var ok bool
-
-			parent[i].Children, removed, ok =
-				removeNodeHelper(parent[i].Children, target)
-
-			if ok {
-				return parent, removed, true
-			}
-		}
-	}
-
-	return parent, nil, false
-}
-
-func RemoveNodeFromFileTree(treePath, targetPath string) (*types.Node, error) {
-	// Load the tree
-	data, err := os.ReadFile(treePath)
-	if err != nil {
-		return nil, fmt.Errorf("read file tree: %w", err)
-	}
-
-	var tree types.FileTree
-	if err := json.Unmarshal(data, &tree); err != nil {
-		return nil, fmt.Errorf("unmarshal file tree: %w", err)
-	}
-	if tree.Files == nil {
-		tree.Files = []*types.Node{}
-	}
-
-	// Remove node
-	newFiles, removed, ok := removeNodeHelper(tree.Files, targetPath)
-	if !ok {
-		return nil, fmt.Errorf("path not found in tree: %s", targetPath)
-	}
-	tree.Files = newFiles
-
-	// Save tree back to disk
-	out, err := json.MarshalIndent(tree, "", "  ")
-	if err != nil {
-		return nil, fmt.Errorf("marshal file tree: %w", err)
-	}
-
-	if err := os.WriteFile(treePath, out, 0o644); err != nil {
-		return nil, fmt.Errorf("write file tree: %w", err)
-	}
-
-	return removed, nil
+	return roottimeline.Save(data, r.repo)
 }

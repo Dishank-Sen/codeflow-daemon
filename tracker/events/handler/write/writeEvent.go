@@ -4,179 +4,188 @@ import (
 	"context"
 	"math"
 	"os"
-	"strconv"
+	"path/filepath"
 	"time"
+
+	"github.com/Dishank-Sen/codeflow-daemon/tracker/history"
 	"github.com/Dishank-Sen/codeflow-daemon/tracker/interfaces"
 	"github.com/Dishank-Sen/codeflow-daemon/types"
+	"github.com/Dishank-Sen/codeflow-daemon/utils"
+	"github.com/Dishank-Sen/codeflow-daemon/utils/logger"
 	"github.com/fsnotify/fsnotify"
 	"github.com/sergi/go-diff/diffmatchpatch"
 )
 
 type Write struct {
-	Event   fsnotify.Event
-	Watcher interfaces.IWatcher
-	State   map[string]types.Write
-	Unsaved map[string]bool
-	Ctx context.Context
+	event   fsnotify.Event
+	watcher interfaces.IWatcher
+	state   map[string]types.Write
+	unsaved map[string]bool
+	ctx     context.Context
+	cancel  context.CancelFunc
+	repo    types.LocalRepository
 }
 
-func NewWrite(ctx context.Context, event fsnotify.Event, watcher interfaces.IWatcher, state map[string]types.Write, unsaved map[string]bool) *Write {
+func NewWrite(ctx context.Context, event fsnotify.Event, watcher interfaces.IWatcher, state map[string]types.Write, unsaved map[string]bool, repo types.LocalRepository) *Write {
+	ctx, cancel := context.WithCancel(ctx)
+
 	return &Write{
-		Event:   event,
-		Watcher: watcher,
-		State:   state,
-		Unsaved: unsaved,
-		Ctx: ctx,
+		event:   event,
+		watcher: watcher,
+		state:   state,
+		unsaved: unsaved,
+		ctx:     ctx,
+		cancel:  cancel,
+		repo:    repo,
 	}
 }
 
-func (w *Write) Trigger() error{
-	path := w.Event.Name
-	ctx := w.Ctx
+func (w *Write) Trigger() error {
 
-	info, err := os.Stat(path)
+	absPath := w.event.Name
+	wd := w.repo.WorkingDir
+
+	info, err := os.Stat(absPath)
 	if err != nil {
-		// log.Error(ctx, cancel, err.Error())
 		return err
 	}
+
+	// convert to repo-relative path
+	relPath, err := filepath.Rel(wd, absPath)
+	if err != nil {
+		return err
+	}
+
+	relPath = filepath.ToSlash(relPath)
+
 	size := info.Size()
 
-	// Read new content
-	newContentBytes, err := os.ReadFile(path)
+	contentBytes, err := os.ReadFile(absPath)
 	if err != nil {
 		return err
 	}
-	newContent := string(newContentBytes)
+	newContent := string(contentBytes)
 
-	record, exists := w.State[path]
+	record, exists := w.state[relPath]
 
-	// ===== Case 1: First time seeing this file =====
+	// ===== first time seeing file =====
 	if !exists {
-		log.Info(ctx, "New file detected, creating snapshot record")
+
+		logger.Info("New file detected, creating snapshot record")
 
 		data := types.Write{
-			Path:                path,
+			Path:                relPath,
 			Type:                "snapshot",
 			PrevSize:            size,
 			CurrentSize:         size,
 			PreviousFileContent: newContent,
 			Timestamp:           time.Now(),
 		}
-		w.State[path] = data
 
-		// save to history
+		w.state[relPath] = data
+
 		historyData := types.Write{
-			Path: path,
-			Type: "snapshot",
-			Content: newContent,
-			Timestamp: time.Now(),
+			Path:       relPath,
+			Type:       "snapshot",
+			Content:    newContent,
+			Timestamp:  time.Now(),
 			CurrentSize: size,
 		}
-		
-		if err := savehistory.Save(historyData); err != nil{
+
+		if err := history.Save(historyData, w.repo); err != nil {
 			return err
 		}
-		// fmt.Println("history created for write snpashot!")
-		
-		w.Unsaved[path] = false
 
+		w.unsaved[relPath] = false
 		return nil
 	}
 
-	// if file already tracked
 	record.CurrentSize = size
-	// fmt.Println("Current size:", record.CurrentSize)
-	// fmt.Println("Previous size:", record.PrevSize)
 
-	threshold, err := strconv.Atoi(os.Getenv("CODE_THRESHOLD"))
+	cfg, err := utils.GetConfig(w.repo)
 	if err != nil {
-		// log.Fatal("Invalid CODE_THRESHOLD:", err)
 		return err
 	}
 
-	// Only compute diff if file changed significantly
+	threshold := cfg.Recorder.CodeThreshold
+
 	if math.Abs(float64(record.CurrentSize)-float64(record.PrevSize)) > float64(threshold) {
-		log.Info(ctx, "Significant change detected!")
 
-		currentContentByte, err := os.ReadFile(path)
-		if err != nil{
-			// log.Fatal("error reading file (writeFile.go):",err)
-			return err
-		}
+		logger.Info("Significant change detected!")
 
-		currentContent := string(currentContentByte)
 		previousContent := record.PreviousFileContent
 
-		// create patch
 		dmp := diffmatchpatch.New()
-		patch := dmp.PatchMake(previousContent, currentContent)
 
+		patch := dmp.PatchMake(previousContent, newContent)
 		patchText := dmp.PatchToText(patch)
 
-		// save history
 		historyData := types.Write{
-			Path: path,
-			Type: "delta",
-			Content: patchText,
-			Timestamp: time.Now(),
+			Path:       relPath,
+			Type:       "delta",
+			Content:    patchText,
+			Timestamp:  time.Now(),
 			CurrentSize: size,
 		}
 
-		err = savehistory.Save(historyData)
-		if err != nil{
-			// log.Fatal("error occured (writeEvent.go):",err)
+		if err := history.Save(historyData, w.repo); err != nil {
 			return err
 		}
 
-		log.Info(ctx, "history created for write delta!")
+		logger.Info("history created for write delta")
 
 		record.CurrentSize = size
 		record.PrevSize = size
-		record.PreviousFileContent = currentContent
-		w.State[path] = record
-		w.Unsaved[path] = false
+		record.PreviousFileContent = newContent
+
+		w.state[relPath] = record
+		w.unsaved[relPath] = false
 
 		return nil
-	} else {
-		// fmt.Println("No significant change detected")
-		w.Unsaved[path] = true
-		return nil
 	}
+
+	w.unsaved[relPath] = true
+	return nil
 }
 
-func (w *Write) Flush() error{
-	// save snapshot file for every unsaved changes
+func (w *Write) Flush() error {
+
 	var unsavedFiles []string
-	for key, value := range w.Unsaved{
-		if value{
-			unsavedFiles = append(unsavedFiles, key)
+
+	for path, value := range w.unsaved {
+		if value {
+			unsavedFiles = append(unsavedFiles, path)
 		}
 	}
 
-	for _, path := range unsavedFiles{
-		content, err := os.ReadFile(path)
-		if err != nil{
-			// log.Fatal("error occured (writeEvent.go):", err)
+	for _, relPath := range unsavedFiles {
+
+		absPath := filepath.Join(w.repo.WorkingDir, relPath)
+
+		content, err := os.ReadFile(absPath)
+		if err != nil {
 			return err
 		}
 
-		info, err := os.Stat(path)
-		if err != nil{
+		info, err := os.Stat(absPath)
+		if err != nil {
 			return err
 		}
+
 		size := info.Size()
-		stringContent := string(content)
 
 		historyData := types.Write{
-			Path: path,
-			Type: "snapshot",
-			Content: stringContent,
-			Timestamp: time.Now(),
+			Path:       relPath,
+			Type:       "snapshot",
+			Content:    string(content),
+			Timestamp:  time.Now(),
 			CurrentSize: size,
 		}
-		if err = savehistory.Save(historyData); err != nil{
+
+		if err := history.Save(historyData, w.repo); err != nil {
 			return err
 		}
 	}
+
 	return nil
 }

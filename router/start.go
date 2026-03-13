@@ -2,33 +2,49 @@ package router
 
 import (
 	"encoding/json"
+	"fmt"
 
+	"github.com/Dishank-Sen/codeflow-daemon/types"
 	"github.com/Dishank-Sen/codeflow-daemon/utils/logger"
 	"github.com/lesismal/arpc"
 )
 
-type request struct{
+type startRequest struct{
 	WorkingDir string
 	IgnoreFiles []string
 }
 
-type response struct{
+type startResponse struct{
 	Status int16
 	Message string
 }
 
 func (r *Router) Start(ctx *arpc.Context){
-	var req request
+	var req startRequest
 	if err := json.Unmarshal(ctx.Message.Data(), &req); err != nil{
-		res := response{
-			Status: 500,
-			Message: err.Error(),
-		}
-		ctx.Write(res)
+		logger.Error(err.Error())
+		r.errorRes(ctx)
+		return
 	}
-	logger.Info(req.WorkingDir)
+	repo := types.LocalRepository{
+		WorkingDir: req.WorkingDir,
+		IgnoreFiles: req.IgnoreFiles,
+		Active: true,
+	}
+	if err := r.store.Upsert(repo); err != nil{
+		logger.Error(err.Error())
+		r.errorRes(ctx)
+		return
+	}
 	
-	res := response{
+	go func(repo types.LocalRepository) {
+		if err := r.tracker.StartTracking(repo); err != nil{
+			logger.Error(fmt.Sprintf("error while tracking: %v", err))
+			return
+		}
+	}(repo)
+
+	res := startResponse{
 		Status: 200,
 		Message: "started tracking",
 	}

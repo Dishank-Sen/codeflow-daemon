@@ -2,11 +2,13 @@ package debounce
 
 import (
 	"encoding/json"
-	"exp1/internal/types"
 	"os"
 	"path"
 	"sync"
 	"time"
+
+	"github.com/Dishank-Sen/codeflow-daemon/types"
+	"github.com/Dishank-Sen/codeflow-daemon/utils"
 )
 
 type Debouncer struct {
@@ -38,24 +40,17 @@ func (d *Debouncer) Debounce(key string, delay time.Duration, fn func()) {
 }
 
 // returns debounce time in seconds
-func GetDebounceTime() (int16, error) {
+func GetDebounceTime(repo types.LocalRepository) (int16, error) {
 	// reads the config file for debounce time
-	path := path.Join(".codeflow", "config.json")
-	byteContent, err := os.ReadFile(path)
-	if err != nil {
-		return 0, err
+	cfg, err := utils.GetConfig(repo)
+	if err != nil{
+		return 3, err
 	}
-	var jsonData types.Config
-	err = json.Unmarshal(byteContent, &jsonData)
-	if err != nil {
-		return 0, err
-	}
-	debounceTime := jsonData.Recorder.DebounceTime
-	return debounceTime, nil
+	return cfg.Recorder.DebounceTime, nil
 }
 
-func SetDebounceTime(time int16) error {
-	path := path.Join(".codeflow", "config.json")
+func SetDebounceTime(time int16, repo types.LocalRepository) error {
+	path := path.Join(repo.WorkingDir, ".codeflow", "config.json")
 	byteContent, err := os.ReadFile(path)
 	if err != nil {
 		return err

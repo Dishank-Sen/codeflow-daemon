@@ -43,6 +43,9 @@ func (w *Watch) SetEvents(e interfaces.IEvents) {
 }
 
 func (w *Watch) Start(repo types.LocalRepository) error {
+	for _, f := range repo.IgnoreFiles{
+		logger.Debug(f)
+	}
 	if err := w.filterFiles(repo.WorkingDir, repo.IgnoreFiles); err != nil{
 		return err
 	}
